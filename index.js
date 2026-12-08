@@ -1,15 +1,12 @@
 const http = require('http');
-const { Client, GatewayIntentBits } = require('discord.js');
+const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
 
-const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
-const GUILD_ID = '1201932970940702851';
+const BOT_TOKEN         = process.env.DISCORD_BOT_TOKEN;
+const GUILD_ID          = '1201932970940702851';
 const GENERAL_CHANNELID = '1201942332023525469';
-const XP_API_URL = 'https://duyctu.id.vn/bot/xp_api.php';
-const API_SECRET = process.env.XP_API_SECRET;
-
-if (!BOT_TOKEN || !API_SECRET) {
-  throw new Error('Set DISCORD_BOT_TOKEN and XP_API_SECRET environment variables.');
-}
+const XP_API_URL        = 'https://duyctu.id.vn/bot/xp_api.php';
+const XP_DATA_URL       = 'https://duyctu.id.vn/bot/xp_data.json';
+const API_SECRET        = process.env.XP_API_SECRET;
 
 http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -48,6 +45,52 @@ async function sendXpGain(userId, displayName, source, xpAmount, targetChannel =
   }
 }
 
+client.on('interactionCreate', async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'bxh') return;
+
+  await interaction.deferReply();
+
+  try {
+    const res = await fetch(`${XP_DATA_URL}?t=${Date.now()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = await res.json();
+    const usersMap = raw.users && typeof raw.users === 'object' ? raw.users : raw;
+
+    const list = Object.entries(usersMap)
+      .filter(([, u]) => u && typeof u === 'object')
+      .map(([id, u]) => ({
+        id,
+        weekly: Number(u.weekly_xp ?? u.week_xp ?? 0),
+        total: Number(u.total_xp ?? u.xp ?? 0),
+        level: Number(u.level ?? 0)
+      }))
+      .filter((u) => u.weekly > 0 || u.total > 0)
+      .sort((a, b) => b.weekly - a.weekly || b.total - a.total)
+      .slice(0, 10);
+
+    const medals = ['🥇', '🥈', '🥉'];
+    const desc = list.length
+      ? list
+          .map((u, i) => {
+            const rank = medals[i] || `**#${i + 1}**`;
+            return `${rank} <@${u.id}> — **Lv.${u.level}** ( \`${u.weekly}\` EXP tuần | Tổng \`${u.total}\` )`;
+          })
+          .join('\n')
+      : 'Chưa có dữ liệu tương tác nào trong tuần này!';
+
+    const embed = new EmbedBuilder()
+      .setColor(0xf5b041)
+      .setTitle('🏆 BẢNG XẾP HẠNG TƯƠNG TÁC TUẦN — XÓM NHỎ VŨ TRỤ')
+      .setDescription(desc)
+      .setTimestamp();
+
+    await interaction.editReply({ embeds: [embed] });
+  } catch (err) {
+    console.error('Lỗi lệnh /bxh:', err.message);
+    await interaction.editReply('Không lấy được dữ liệu bảng xếp hạng, thử lại sau vài giây nhé!');
+  }
+});
+
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild || message.guild.id !== GUILD_ID) return;
   if (message.content.trim().length < 2) return;
@@ -62,7 +105,7 @@ setInterval(async () => {
   const guild = client.guilds.cache.get(GUILD_ID);
   if (!guild) return;
 
-  const afkChannelId = guild.afkChannelId;
+  const afkChannelId   = guild.afkChannelId;
   const generalChannel = guild.channels.cache.get(GENERAL_CHANNELID) || null;
 
   guild.channels.cache.forEach((channel) => {
