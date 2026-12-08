@@ -23,27 +23,24 @@ const client = new Client({
   ]
 });
 
-async function sendXpGain(userId, displayName, source, xpAmount, targetChannel = null) {
+async function callApi(payload) {
   try {
     const res = await fetch(XP_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        secret: API_SECRET,
-        user_id: userId,
-        name: displayName,
-        source: source,
-        xp: xpAmount
-      })
+      body: JSON.stringify({ secret: API_SECRET, ...payload })
     });
-    const data = await res.json();
-    if (data && data.ok && data.leveled_up && targetChannel) {
-      targetChannel.send(`🎉 <@${userId}> đã lên **Lv.${data.level}**!`).catch(() => {});
-    }
+    return await res.json();
   } catch (err) {
-    console.error('Lỗi gửi EXP:', err.message);
+    console.error('Lỗi API:', err.message);
+    return null;
   }
 }
+
+client.on('guildMemberRemove', async (member) => {
+  if (member.guild.id !== GUILD_ID) return;
+  await callApi({ action: 'delete', user_id: member.id });
+});
 
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand() || interaction.commandName !== 'bxh') return;
@@ -51,13 +48,14 @@ client.on('interactionCreate', async (interaction) => {
   await interaction.deferReply();
 
   try {
+    await interaction.guild.members.fetch().catch(() => {});
     const res = await fetch(`${XP_DATA_URL}?t=${Date.now()}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const raw = await res.json();
     const usersMap = raw.users && typeof raw.users === 'object' ? raw.users : raw;
 
     const list = Object.entries(usersMap)
-      .filter(([, u]) => u && typeof u === 'object')
+      .filter(([id, u]) => u && typeof u === 'object' && interaction.guild.members.cache.has(id))
       .map(([id, u]) => ({
         id,
         weekly: Number(u.weekly_xp ?? u.week_xp ?? 0),
@@ -97,8 +95,11 @@ client.on('messageCreate', async (message) => {
 
   const gain = Math.floor(Math.random() * 11) + 15;
   const name = message.member?.displayName || message.author.globalName || message.author.username;
+  const data = await callApi({ user_id: message.author.id, name, source: 'chat', xp: gain });
 
-  await sendXpGain(message.author.id, name, 'chat', gain, message.channel);
+  if (data && data.ok && data.leveled_up) {
+    message.channel.send(`🎉 <@${message.author.id}> đã lên **Lv.${data.level}**!`).catch(() => {});
+  }
 });
 
 setInterval(async () => {
@@ -118,15 +119,25 @@ setInterval(async () => {
 
     if (activeHumans.size < 2) return;
 
-    activeHumans.forEach((member) => {
+    activeHumans.forEach(async (member) => {
       const name = member.displayName || member.user.globalName || member.user.username;
-      sendXpGain(member.id, name, 'voice', 10, generalChannel);
+      const data = await callApi({ user_id: member.id, name, source: 'voice', xp: 10 });
+      if (data && data.ok && data.leveled_up && generalChannel) {
+        generalChannel.send(`🎉 <@${member.id}> đã lên **Lv.${data.level}**!`).catch(() => {});
+      }
     });
   });
 }, 5 * 60 * 1000);
 
-client.once('ready', () => {
+client.once('ready', async () => {
   console.log(`Bot EXP đã sẵn sàng: ${client.user.tag}`);
+  const guild = client.guilds.cache.get(GUILD_ID);
+  if (guild) {
+    const members = await guild.members.fetch().catch(() => null);
+    if (members) {
+      await callApi({ action: 'sync', active_ids: Array.from(members.keys()) });
+    }
+  }
 });
 
 client.login(BOT_TOKEN);
